@@ -24,6 +24,8 @@ internal object PmodArchive {
 
     private const val FLAG_DEFLATE = 0x01
     private const val DEFLATE_THRESHOLD = 32 * 1024
+    private const val HEADER_SIZE = 12L
+    private const val MIN_ENTRY_SIZE = 20L
 
     data class Entry(val path: String, val flags: Byte, val rawSize: Int, val dataOffset: Long, val storedSize: Int)
 
@@ -39,7 +41,11 @@ internal object PmodArchive {
 
     private fun readLeLong(raf: RandomAccessFile): Long {
         var v = 0L
-        for (i in 0 until 8) v = v or ((raf.read().toLong() and 0xFF) shl (8 * i))
+        for (i in 0 until 8) {
+            val b = raf.read()
+            if (b < 0) throw java.io.EOFException()
+            v = v or ((b.toLong() and 0xFF) shl (8 * i))
+        }
         return v
     }
 
@@ -59,8 +65,11 @@ internal object PmodArchive {
                 if (readLeInt(raf) != MAGIC) throw IllegalArgumentException("pmod 格式不正确（v2 起为自研容器，zip 不再支持）：请重新打包")
                 val version = readLeInt(raf)
                 if (version != VERSION) throw IllegalArgumentException("pmod 版本不支持：" + version + "（当前 " + VERSION + "）")
+                val fileSize = raf.length()
                 val count = readLeInt(raf)
-                if (count < 0 || count > 4096) throw IllegalArgumentException("TOC 条目异常：" + count)
+                if (count < 0 || HEADER_SIZE + count.toLong() * MIN_ENTRY_SIZE > fileSize) {
+                    throw IllegalArgumentException("TOC 条目异常：" + count + "（包大小 $fileSize 字节）")
+                }
                 val map = LinkedHashMap<String, Entry>(count)
                 repeat(count) {
                     val pathLen = readLeShort(raf)
@@ -74,6 +83,11 @@ internal object PmodArchive {
                     if (path.isEmpty() || path.startsWith('/') || path.contains('\\') || path.contains("//") ||
                         path.split('/').any { it == "." || it == ".." }) {
                         throw IllegalArgumentException("TOC 路径非法：" + path)
+                    }
+                    if (rawSize < 0 || storedSize < 0 || dataOffset < HEADER_SIZE ||
+                        dataOffset + storedSize.toLong() > fileSize
+                    ) {
+                        throw IllegalArgumentException("TOC 条目越界：" + path)
                     }
                     map[path] = Entry(path, flags, rawSize, dataOffset, storedSize)
                 }

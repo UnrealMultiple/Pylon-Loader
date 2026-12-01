@@ -22,6 +22,8 @@ internal sealed class PylonArchive : IDisposable
     private const uint Magic = 0x4D505950; // "PYPM" little-endian
     private const uint FormatVersion = 2;
     private const byte FlagDeflate = 0x01;
+    private const long HeaderSize = 12;
+    private const long MinEntrySize = 20;
 
     private readonly FileStream _stream;
     private readonly Dictionary<string, TocEntry> _entries;
@@ -67,7 +69,8 @@ internal sealed class PylonArchive : IDisposable
             Span<byte> countBuf = stackalloc byte[4];
             stream.ReadExactly(countBuf);
             var count = BinaryPrimitives.ReadUInt32LittleEndian(countBuf);
-            if (count > 4096) throw new InvalidDataException($"TOC 条目过多：{count}");
+            if (HeaderSize + count * MinEntrySize > stream.Length)
+                throw new InvalidDataException($"TOC 条目异常：{count}（包大小 {stream.Length} 字节）");
 
             var entries = new Dictionary<string, TocEntry>((int)count, StringComparer.Ordinal);
             var lenBuf = new byte[3];
@@ -88,6 +91,9 @@ internal sealed class PylonArchive : IDisposable
                 var rawSize = BinaryPrimitives.ReadUInt32LittleEndian(meta);
                 var dataOffset = BinaryPrimitives.ReadInt64LittleEndian(meta.AsSpan(4));
                 var storedLength = BinaryPrimitives.ReadUInt32LittleEndian(meta.AsSpan(12));
+
+                if (dataOffset < HeaderSize || dataOffset + storedLength > stream.Length)
+                    throw new InvalidDataException("TOC 条目越界：" + entryPath);
 
                 if (!entries.TryAdd(entryPath, new TocEntry(flags, rawSize, dataOffset, storedLength)))
                     throw new InvalidDataException("TOC 重复条目：" + entryPath);
