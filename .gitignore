@@ -28,7 +28,9 @@ interop/generated/
 src/csharp/managed/Pylon.Hooks/Generated/
 
 # 从 BepInEx-Android 发行 APK 里拆出来的运行时（CoreCLR/BCL/框架），派生自上游，不进 git
-runtime/
+# 必须锚定到仓库根：不锚定的 `runtime/` 会连 Il2CppInterop.Runtime/Runtime/ 一起吞掉
+# （Windows 上大小写不敏感，`Runtime` 与 `runtime` 同一规则），那批源码因此从未进库。
+/runtime/
 
 # 由 src/csharp/tools/pylon.ps1 deploy / Gradle 生成的 debug 运行时件（派生自游戏/上游，不进 git）
 src/app/src/debug/assets/pylon-dotnet/
