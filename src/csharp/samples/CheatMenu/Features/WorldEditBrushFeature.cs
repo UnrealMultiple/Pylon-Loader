@@ -9,30 +9,15 @@ using XnaVector2 = Il2CppMicrosoft.Xna.Framework.Vector2;
 
 namespace CheatMenu.Features;
 
-/// <summary>
-/// 地图刷子。1:1 对应原版 <c>WorldEditBrushTool</c>（世界 · 世界编辑，移植 TerraAngel）：
-/// 以游戏准星为中心的圆形笔刷，方块/墙体/液体三路动作（无/破坏/放置/替换），
-/// 放置数据取自手持物品；联机走 TileManipulation 包 + 伪位置/伪物品栏绕过距离限制；
-/// 可选点亮地图与方块边框更新。刷子开关不持久化（防忘关误破坏）。
-///
-/// 预览：原版画在 <c>ImGui::GetBackgroundDrawList()</c> 上（世界内红色圆/方格，
-/// 全屏小地图打开时改画地图那份，两者互斥）。Pylon 侧对应
-/// <c>ModOverlay.Register(..., background: true)</c> —— 每帧 ImGui 帧内、Render 前回调，
-/// 坐标就是 <c>WorldEdit.WorldToScreen</c> 的**物理像素**。
-/// 之前塞进 LegacyGameInterfaceLayer（InterfaceScaleType.Game）是错的：
-/// 那是游戏逻辑分辨率的 SpriteBatch 批次空间，和物理像素差一个缩放，
-/// 结果预览既错位又不可见。
-/// </summary>
 public sealed class WorldEditBrushFeature : CheatFeature
 {
     private static readonly string[] TileActions = ["无", "破坏", "放置", "替换"];
     private static readonly string[] WallActions = ["无", "破坏", "放置", "替换"];
     private static readonly string[] LiquidActions = ["无", "移除", "水", "岩浆", "蜂蜜", "微光"];
 
-    /// <summary>常驻绘制挂点键。卸载由框架 ModOverlay.Reset() 统一清空。</summary>
     private const string OverlayKey = "CheatMenu/WorldEditBrush";
 
-    private bool _brushEnabled;          // 不持久化
+    private bool _brushEnabled;
     private bool _needsResetPlayer;
 
     private int _createTile = -1, _placeStyle, _createWall;
@@ -53,17 +38,14 @@ public sealed class WorldEditBrushFeature : CheatFeature
         if (!_brushEnabled) return;
         if (Main.gameMenu) return;
 
-        // 按住拖动持续刷（原版 WorldEdit::IsWorldHeld），位置跟随触摸/准星
-        if (CheatFeatureHost.Config is { WorldTapBrush: true } && WorldEdit.IsWorldHeld())
+        if (CheatFeatureHost.Config is { WorldTapBrush: true } && WorldDraw.IsWorldHeld())
         {
-            var aim = WorldEdit.AimTilePos();
+            var aim = WorldDraw.TouchTilePos();
             var tx = (int)aim.X;
             var ty = (int)aim.Y;
-            if (WorldEdit.InWorld(tx, ty)) EditAtTile(tx, ty);
+            if (WorldDraw.InWorld(tx, ty)) EditAtTile(tx, ty);
         }
     }
-
-    // ---------------- 编辑内核 ----------------
 
     private void EditAtTile(int tx, int ty)
     {
@@ -73,13 +55,9 @@ public sealed class WorldEditBrushFeature : CheatFeature
         _needsResetPlayer = false;
         CaptureHeldItemPlaceData();
 
-        // 原版 EditAtTile：圆内逐格刷（x/y 都是 float 循环，半径判定用格距离）
         var bd = MathF.Floor((CheatFeatureHost.Config?.BrushDiameter ?? 16) / 16f);
         for (var x = tx - bd; x < tx + bd; x++)
         {
-            // ⚠️ 这里原来写成 `y < tx + bd`（把 y 的上界错用 x），
-            // 笔刷形状因此被压成一条斜带、下方半圆刷不到 —— 与原版
-            // `for (y = ty - bd; y < ty + bd; y++)` 不一致。
             for (var y = ty - bd; y < ty + bd; y++)
             {
                 if (!WorldEdit.InWorld((int)x, (int)y)) continue;
@@ -127,8 +105,6 @@ public sealed class WorldEditBrushFeature : CheatFeature
         }
     }
 
-    // ---- 手持物品的放置数据 ----
-
     private void CaptureHeldItemPlaceData()
     {
         _createTile = -1;
@@ -141,8 +117,6 @@ public sealed class WorldEditBrushFeature : CheatFeature
         _placeStyle = item.placeStyle;
         _createWall = item.createWall;
     }
-
-    // ---- 远距离伪位置（绕过 TShock 距离限制） ----
 
     private void TeleportToFarTile(int x, int y)
     {
@@ -238,17 +212,14 @@ public sealed class WorldEditBrushFeature : CheatFeature
         return f;
     }
 
-    // ==================== 内核编辑 ====================
-
     private void KillTile(int x, int y)
     {
         if (!WorldGen.CanKillTile(x, y)) return;
         var index = Game.TileIndex(x, y);
         Terraria.TileData.SetType(index, 0);
-        // 原版只清 active 位（SHeader bit5），保留油漆/斜坡等元数据
         var header = Terraria.TileData.GetSHeader(index);
         Terraria.TileData.SetSHeader(index, (short)(header & ~0x20));
-        WorldEdit.SendTileManipulation(0, x, y);   // KillTileNoItem
+        WorldEdit.SendTileManipulation(0, x, y);
         if (CheatFeatureHost.Config is { SquareFrame: true })
             WorldGen.SquareTileFrame(x, y);
     }
@@ -264,11 +235,10 @@ public sealed class WorldEditBrushFeature : CheatFeature
         TeleportToFarTile(x, y);
 
         Terraria.TileData.SetType(index, (ushort)_createTile);
-        // 原版 Setactive(true)：只置 active 位
         var header = Terraria.TileData.GetSHeader(index);
         Terraria.TileData.SetSHeader(index, (short)((header & ~0x60) | 0x20));
         WorldGen.PlaceTile(x, y, _createTile, false, false, -1, _placeStyle);
-        WorldEdit.SendTileManipulation(1, x, y, _createTile, _placeStyle);   // PlaceTile
+        WorldEdit.SendTileManipulation(1, x, y, _createTile, _placeStyle);
         if (CheatFeatureHost.Config is { SquareFrame: true })
             WorldGen.SquareTileFrame(x, y);
     }
@@ -278,7 +248,7 @@ public sealed class WorldEditBrushFeature : CheatFeature
         var index = Game.TileIndex(x, y);
         if (Terraria.TileData.GetWall(index) == 0) return;
         Terraria.TileData.SetWall(index, 0);
-        WorldEdit.SendTileManipulation(3, x, y);   // KillWall
+        WorldEdit.SendTileManipulation(3, x, y);
         if (CheatFeatureHost.Config is { SquareFrame: true })
             WorldGen.SquareWallFrame(x, y);
     }
@@ -293,7 +263,6 @@ public sealed class WorldEditBrushFeature : CheatFeature
         TeleportToFarTile(x, y);
 
         Terraria.TileData.SetWall(index, (ushort)_createWall);
-        // replace: 4 = ReplaceWall；place: 2 = PlaceWall（TileManipulationID）
         WorldEdit.SendTileManipulation(replace ? 4 : 2, x, y, _createWall);
         if (CheatFeatureHost.Config is { SquareFrame: true })
             WorldGen.SquareWallFrame(x, y);
@@ -307,7 +276,7 @@ public sealed class WorldEditBrushFeature : CheatFeature
         if (Main.netMode == 1)
         {
             var lt = LiquidType(index);
-            var sponge = lt == 1 ? 4872 /*LavaAbsorbantSponge*/ : 3032 /*SuperAbsorbantSponge*/;
+            var sponge = lt == 1 ? 4872  : 3032 ;
             WorldEdit.SendFakeInventorySlot(0, sponge);
             _lastTeleportPos = new XnaVector2(x * 16f, y * 16f);
             _needsResetPlayer = true;
@@ -324,7 +293,6 @@ public sealed class WorldEditBrushFeature : CheatFeature
 
         if (Main.netMode == 1)
         {
-            // ItemID：WaterBucket 206 / LavaBucket 207 / HoneyBucket 1128 / BottomlessShimmerBucket 5364
             var bucket = liquid switch
             {
                 1 => 207,
@@ -344,17 +312,10 @@ public sealed class WorldEditBrushFeature : CheatFeature
     private static int LiquidType(int index) =>
         (Terraria.TileData.GetSHeader(index) >> 6) & 0x3;
 
-    // ==================== 预览（ModOverlay 背景层，等价原版 GetBackgroundDrawList） ====================
-
-    /// <summary>
-    /// 每帧回调。原版 <c>Update()</c> 里 DrawPreview + DrawMapPreview 各画一份，
-    /// 但两者互斥：DrawPreview 首行 <c>if (Main.mapFullscreen) return;</c>。
-    /// 这里合并成一次分派，语义相同（地图态只画地图那份，避免双框）。
-    /// </summary>
     private void DrawOverlay(ImDrawListPtr dl)
     {
-        if (!_brushEnabled) return;          // 原版 Update 首行
-        if (Main.gameMenu) return;           // 原版 Update 第二行
+        if (!_brushEnabled) return;
+        if (Main.gameMenu) return;
 
         if (Main.mapFullscreen)
         {
@@ -364,56 +325,50 @@ public sealed class WorldEditBrushFeature : CheatFeature
         DrawWorldPreview(dl);
     }
 
-    /// <summary>世界内预览（原版 DrawPreview）。</summary>
     private void DrawWorldPreview(ImDrawListPtr dl)
     {
-        var aim = WorldEdit.AimWorldPos();
+        var aim = WorldDraw.TouchWorldPos();
         var mtx = (int)MathF.Floor(aim.X / 16f);
         var mty = (int)MathF.Floor(aim.Y / 16f);
-        if (!WorldEdit.InWorld(mtx, mty)) return;
+        if (!WorldDraw.InWorld(mtx, mty)) return;
 
         var cfg = CheatFeatureHost.Config;
         var diameter = (float)(cfg?.BrushDiameter ?? 16);
-        var col = WorldEdit.PreviewRed;      // IM_COL32(255, 0, 0, 130)
+        var col = WorldDraw.PreviewRed;
 
         if (cfg is not { DrawDetailedPreview: true })
         {
-            // 简单模式：红色实心圆。半径 = 两次 WorldToScreen 的实测距离（原版 +brushDiameter+16）
-            WorldEdit.FillWorldCircle(dl, aim.X, aim.Y, diameter + 16f, col, 48);
+            WorldDraw.FillCircleWorld(dl, aim.X, aim.Y, diameter + 16f, col, 48);
             return;
         }
 
-        // 详细模式：圆内逐格红色方块（原版 AddRectFilled）
         var bd = MathF.Floor(diameter / 16f);
         for (var x = mtx - bd; x < mtx + bd; x++)
         {
             for (var y = mty - bd; y < mty + bd; y++)
             {
-                if (!WorldEdit.InWorld((int)x, (int)y)) continue;
+                if (!WorldDraw.InWorld((int)x, (int)y)) continue;
                 var dx = x - mtx;
                 var dy = y - mty;
                 if (MathF.Sqrt(dx * dx + dy * dy) >= bd) continue;
-                WorldEdit.FillWorldTile(dl, (int)x, (int)y, col);
+                WorldDraw.FillTile(dl, (int)x, (int)y, col);
             }
         }
     }
 
-    /// <summary>全屏小地图预览（原版 DrawMapPreview，对应 TA DrawPreviewInMap）。</summary>
     private void DrawMapPreview(ImDrawListPtr dl)
     {
-        var aim = WorldEdit.AimTilePos();
-        var ax = (int)aim.X;
-        var ay = (int)aim.Y;
+        var tile = WorldDraw.TouchMapTilePos();
+        var ax = (int)tile.X;
+        var ay = (int)tile.Y;
 
         var cfg = CheatFeatureHost.Config;
         var diameter = (float)(cfg?.BrushDiameter ?? 16);
-        var col = WorldEdit.PreviewRedMap;   // IM_COL32(255, 0, 0, 140)
+        var col = WorldDraw.PreviewRedMap;
 
         if (cfg is not { DrawDetailedPreview: true })
         {
-            // 简单模式：半径 = |map(aim + 笔刷直径).x - map(aim).x| * 0.5
-            // （原版 b 取世界格 (ax + brushDiameter/16) * 16 = ax*16 + brushDiameter）
-            WorldEdit.FillMapCircle(dl, ax * 16f, ay * 16f, diameter, col, 32);
+            WorldDraw.FillCircleMap(dl, ax * 16f, ay * 16f, diameter, col, 32);
             return;
         }
 
@@ -422,16 +377,14 @@ public sealed class WorldEditBrushFeature : CheatFeature
         {
             for (var y = ay - bd; y < ay + bd; y++)
             {
-                if (!WorldEdit.InWorld((int)x, (int)y)) continue;
+                if (!WorldDraw.InWorld((int)x, (int)y)) continue;
                 var dx = x - ax;
                 var dy = y - ay;
                 if (MathF.Sqrt(dx * dx + dy * dy) >= bd) continue;
-                WorldEdit.FillMapTile(dl, (int)x, (int)y, col);
+                WorldDraw.FillTile(dl, (int)x, (int)y, col);
             }
         }
     }
-
-    // ==================== UI ====================
 
     public override void DrawMenu()
     {
@@ -450,7 +403,7 @@ public sealed class WorldEditBrushFeature : CheatFeature
 
         if (ModernUI.PrimaryButton("在准心位置刷一次"))
         {
-            var t = WorldEdit.AimTilePos();
+            var t = WorldDraw.TouchTilePos();
             EditAtTile((int)t.X, (int)t.Y);
         }
 
@@ -485,7 +438,7 @@ public sealed class WorldEditBrushFeature : CheatFeature
             cfg.BrushLiquidAction = Math.Clamp(cfg.BrushLiquidAction, 0, LiquidActions.Length - 1);
         ModernUI.EndRow();
 
-        var aim = WorldEdit.AimTilePos();
+        var aim = WorldDraw.TouchTilePos();
         ModernUI.BeginRow();
         ModernUI.RowLabel("准心位置", $"({(int)aim.X}, {(int)aim.Y})");
         ModernUI.EndRow();

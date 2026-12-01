@@ -37,6 +37,11 @@ public sealed class WorldFeature : CheatFeature
     private static bool _mapLoading;
     private static double _mapStartTime, _lastProgressToast;
 
+    private static WorldMap _revealMap;
+    private static int _revealMaxX, _revealMaxY, _revealDone, _revealTotal;
+    private static bool _revealRunning;
+    private static double _revealLastToast;
+
     public override string Id => "world.world";
     public override string Title => "世界";
     public override CheatCategory Category => CheatCategory.World;
@@ -130,18 +135,50 @@ public sealed class WorldFeature : CheatFeature
     /// <summary>原版 Main::LightUpMap：全量把 WorldMap 每格点亮到 255（不依赖区块是否已加载）。</summary>
     private static void LightUpMapNow()
     {
-        var maxX = Main.maxTilesX;
-        var maxY = Main.maxTilesY;
         var map = Main.Map;
         if (map is null) return;
-        for (var x = 0; x < maxX; x++)
+        _revealMap = map;
+        _revealMaxX = Main.maxTilesX;
+        _revealMaxY = Main.maxTilesY;
+        _revealDone = 0;
+        _revealTotal = _revealMaxX * _revealMaxY;
+        _revealLastToast = 0.0;
+        _revealRunning = true;
+    }
+
+    private static void CheckReveal()
+    {
+        if (!_revealRunning) return;
+        if (Main.gameMenu || !ReferenceEquals(Main.Map, _revealMap))
         {
-            for (var y = 0; y < maxY; y++)
-            {
-                map.Update(x, y, 255);
-            }
+            _revealRunning = false;
+            return;
         }
+
+        var map = _revealMap;
+        var start = Environment.TickCount64;
+        while (_revealDone < _revealTotal && Environment.TickCount64 - start < 20)
+        {
+            var i = _revealDone++;
+            map.Update(i / _revealMaxY, i % _revealMaxY, 255);
+        }
+
+        if (_revealDone >= _revealTotal)
+        {
+            _revealRunning = false;
+            Main.refreshMap = true;
+            ModernUI.Toast("地图点亮完成");
+            return;
+        }
+
         Main.refreshMap = true;
+        var now = Environment.TickCount64 / 1000.0;
+        if (now - _revealLastToast >= 1.0)
+        {
+            var pct = _revealTotal > 0 ? Math.Min(100, _revealDone * 100 / _revealTotal) : 0;
+            ModernUI.Toast($"正在点亮地图: {pct}%");
+            _revealLastToast = now;
+        }
     }
 
     private static void CheckMapLoad()
@@ -302,6 +339,7 @@ public sealed class WorldFeature : CheatFeature
     {
         ApplyTimeLock();
         CheckMapLoad();
+        CheckReveal();
     }
 
     // ==================== UI（三个分区，文案与原版一致） ====================
